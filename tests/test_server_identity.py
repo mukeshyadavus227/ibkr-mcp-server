@@ -6,7 +6,6 @@ def test_ibkr_connection_identity_from_env(monkeypatch):
     monkeypatch.setenv("IBKR_PORT", "7497")
     monkeypatch.setenv("IBKR_CLIENT_ID", "300")
     monkeypatch.setenv("IBKR_ACCOUNT", "DU123")
-    monkeypatch.setenv("IBKR_ENABLE_TRADING", "true")
     monkeypatch.setenv("MCP_BIND_HOST", "0.0.0.0")
     monkeypatch.setenv("MCP_PORT", "18000")
 
@@ -18,8 +17,21 @@ def test_ibkr_connection_identity_from_env(monkeypatch):
         "ibkr_port": 7497,
         "ibkr_client_id": 300,
         "ibkr_account_configured": True,
-        "ibkr_trading_enabled": True,
+        "ibkr_read_only": True,
         "ibkr_trading_mode": "paper",
     }
     assert startup_context["mcp_bind_host"] == "0.0.0.0"
     assert startup_context["mcp_port"] == 18000
+
+
+def test_ibkr_connection_identity_auto_port(monkeypatch):
+    monkeypatch.delenv("IBKR_PORT", raising=False)
+    monkeypatch.setenv("IBKR_HOST", "ibgw-sierra")
+
+    identity = server._ibkr_connection_identity()
+
+    assert identity["ibkr_host"] == "ibgw-sierra"
+    assert identity["ibkr_port"] == "auto"
+    assert identity["ibkr_client_id"] == 119
+    assert identity["ibkr_read_only"] is True
+    assert identity["ibkr_trading_mode"] == "auto"

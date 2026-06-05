@@ -3,9 +3,9 @@ requires = ["setuptools==75.1.0", "wheel==0.44.0"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "mcp-ibkr"
+name = "ibkr-mcp-readonly"
 version = "0.1.0"
-description = "MCP server exposing an IBKR portfolio tool via FastMCP."
+description = "Read-only MCP server for IBKR: account, portfolio, market data, option chains, Greeks and IV over the TWS socket API. Connects to an existing IB Gateway without trading."
 readme = "README.md"
 requires-python = ">=3.12,<3.13"
 license = { text = "MIT" }
