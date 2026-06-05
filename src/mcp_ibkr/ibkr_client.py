@@ -3,6 +3,7 @@ import asyncio
 import logging
 import math
 import os
+import socket
 import threading
 from dataclasses import fields as dataclass_fields
 from typing import Iterable, Optional
@@ -196,6 +197,51 @@ _ORDER_BOOL_FIELDS = {
 }
 
 
+_RESOLVED_PORT: dict[str, int] = {}
+
+
+def _port_reachable(host: str, port: int, timeout: float = 2.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except OSError:
+        return False
+
+
+def _resolve_ibkr_port(host: str) -> int:
+    """Resolve the read-only TWS API port.
+
+    Precedence: explicit IBKR_PORT > first reachable IBKR_PORT_CANDIDATES
+    (live 4003 before paper 4004) > first candidate. The gnzsnz/ib-gateway
+    image only exposes the socat port matching its TRADING_MODE, so the first
+    reachable candidate identifies live vs paper. This server never writes.
+    """
+    explicit = os.getenv("IBKR_PORT", "").strip()
+    if explicit:
+        return int(explicit)
+    candidates = [
+        int(part.strip())
+        for part in os.getenv("IBKR_PORT_CANDIDATES", "4003,4004").split(",")
+        if part.strip()
+    ] or [4003, 4004]
+    cache_key = f"{host}:{','.join(str(c) for c in candidates)}"
+    cached = _RESOLVED_PORT.get(cache_key)
+    if cached is not None:
+        return cached
+    for candidate in candidates:
+        if _port_reachable(host, candidate):
+            _RESOLVED_PORT[cache_key] = candidate
+            logger.info("auto-detected IBKR port %s on %s", candidate, host)
+            return candidate
+    logger.warning(
+        "no IBKR port reachable on %s among %s; using %s",
+        host,
+        candidates,
+        candidates[0],
+    )
+    return candidates[0]
+
+
 class IBKRClient:
     def __init__(
         self,
@@ -212,10 +258,10 @@ class IBKRClient:
 
     @classmethod
     def from_env(cls) -> "IBKRClient":
-        host = os.getenv("IBKR_HOST", "host.docker.internal")
-        port = int(os.getenv("IBKR_PORT", "7497"))
-        client_id = int(os.getenv("IBKR_CLIENT_ID", "100"))
-        timeout_seconds = int(os.getenv("IBKR_TIMEOUT_SECONDS", "10"))
+        host = os.getenv("IBKR_HOST", "ibgw-sierra")
+        port = _resolve_ibkr_port(host)
+        client_id = int(os.getenv("IBKR_CLIENT_ID", "119"))
+        timeout_seconds = int(os.getenv("IBKR_TIMEOUT_SECONDS", "15"))
         return cls(host, port, client_id, timeout_seconds)
 
     def connect(self) -> None:
@@ -708,186 +754,6 @@ class IBKRClient:
             self.ib.reqNewsArticleAsync(provider_code, article_id),
             timeout=self.timeout_seconds,
         )
-
-    def preview_order(
-        self,
-        contract: Contract,
-        order: Order,
-    ) -> tuple[OrderState | None, list[str]]:
-        qualified_contract, notes = self.qualify_contract(contract)
-        if not qualified_contract:
-            return None, notes
-        # IBKR requires transmit=true for what-if requests.
-        what_if_order = copy.copy(order)
-        what_if_order.transmit = True
-        state = util.run(
-            self.ib.whatIfOrderAsync(qualified_contract, what_if_order),
-            timeout=self.timeout_seconds,
-        )
-        return state, notes
-
-    def place_order(
-        self,
-        contract: Contract,
-        order: Order,
-    ) -> tuple[Trade | None, list[str]]:
-        qualified_contract, notes = self.qualify_contract(contract)
-        if not qualified_contract:
-            return None, notes
-        trade = self.ib.placeOrder(qualified_contract, order)
-        util.sleep(min(self.timeout_seconds, 1))
-        return trade, notes
-
-    def create_bracket_orders(
-        self,
-        action: str,
-        quantity: float,
-        limit_price: float,
-        take_profit_price: float,
-        stop_loss_price: float,
-        transmit: bool = False,
-        order_kwargs: Optional[dict[str, object]] = None,
-    ) -> list[Order]:
-        if action not in {"BUY", "SELL"}:
-            raise ValueError("action must be BUY or SELL")
-        reverse_action = "BUY" if action == "SELL" else "SELL"
-        common_kwargs = dict(order_kwargs or {})
-        parent = LimitOrder(
-            action,
-            quantity,
-            limit_price,
-            orderId=self.ib.client.getReqId(),
-            transmit=False,
-            **common_kwargs,
-        )
-        take_profit = LimitOrder(
-            reverse_action,
-            quantity,
-            take_profit_price,
-            orderId=self.ib.client.getReqId(),
-            parentId=parent.orderId,
-            transmit=False,
-            **common_kwargs,
-        )
-        stop_loss = StopOrder(
-            reverse_action,
-            quantity,
-            stop_loss_price,
-            orderId=self.ib.client.getReqId(),
-            parentId=parent.orderId,
-            transmit=transmit,
-            **common_kwargs,
-        )
-        if not transmit:
-            parent.transmit = False
-            take_profit.transmit = False
-            stop_loss.transmit = False
-        return [parent, take_profit, stop_loss]
-
-    def place_bracket_order(
-        self,
-        contract: Contract,
-        action: str,
-        quantity: float,
-        limit_price: float,
-        take_profit_price: float,
-        stop_loss_price: float,
-        transmit: bool = False,
-        order_kwargs: Optional[dict[str, object]] = None,
-    ) -> tuple[list[Trade], list[str]]:
-        qualified_contract, notes = self.qualify_contract(contract)
-        if not qualified_contract:
-            return [], notes
-        orders = self.create_bracket_orders(
-            action=action,
-            quantity=quantity,
-            limit_price=limit_price,
-            take_profit_price=take_profit_price,
-            stop_loss_price=stop_loss_price,
-            transmit=transmit,
-            order_kwargs=order_kwargs,
-        )
-        trades = [self.ib.placeOrder(qualified_contract, order) for order in orders]
-        util.sleep(min(self.timeout_seconds, 1))
-        return trades, notes
-
-    def apply_oca_group_and_place(
-        self,
-        entries: Iterable[tuple[Contract, Order]],
-        oca_group: str,
-        oca_type: int,
-        transmit: bool = False,
-    ) -> tuple[list[Trade], list[str]]:
-        notes: list[str] = []
-        normalized_entries: list[tuple[Contract, Order]] = []
-        for contract, order in entries:
-            qualified_contract, qualification_notes = self.qualify_contract(contract)
-            notes.extend(qualification_notes)
-            if not qualified_contract:
-                continue
-            normalized_entries.append((qualified_contract, order))
-
-        if not normalized_entries:
-            return [], notes
-
-        orders = [order for _, order in normalized_entries]
-        grouped_orders = self.ib.oneCancelsAll(orders, oca_group, oca_type)
-        for order in grouped_orders:
-            order.transmit = transmit
-        trades = [
-            self.ib.placeOrder(contract, order)
-            for (contract, _), order in zip(normalized_entries, grouped_orders)
-        ]
-        util.sleep(min(self.timeout_seconds, 1))
-        return trades, notes
-
-    def _find_trade_by_order_id(self, order_id: int) -> Trade | None:
-        for trade in self.get_open_orders(include_all=True):
-            if _to_int(getattr(getattr(trade, "order", None), "orderId", None)) == order_id:
-                return trade
-        for trade in self.ib.trades():
-            if _to_int(getattr(getattr(trade, "order", None), "orderId", None)) == order_id:
-                return trade
-        return None
-
-    def cancel_order_by_id(self, order_id: int) -> tuple[Trade | None, list[str]]:
-        notes: list[str] = []
-        trade = self._find_trade_by_order_id(order_id)
-        if trade is None:
-            notes.append("order not found in local trade cache; sending cancel by orderId only")
-            synthetic_order = Order(orderId=order_id, clientId=self.client_id)
-            self.ib.cancelOrder(synthetic_order)
-            util.sleep(min(self.timeout_seconds, 1))
-            return None, notes
-
-        cancelled_trade = self.ib.cancelOrder(getattr(trade, "order"))
-        util.sleep(min(self.timeout_seconds, 1))
-        return cancelled_trade or trade, notes
-
-    def global_cancel(self) -> None:
-        self.ib.reqGlobalCancel()
-        util.sleep(min(self.timeout_seconds, 1))
-
-    def exercise_options(
-        self,
-        contract: Contract,
-        exercise_action: int,
-        exercise_quantity: int,
-        account: str,
-        override: int,
-    ) -> tuple[str, list[str]]:
-        qualified_contract, notes = self.qualify_contract(contract)
-        if not qualified_contract:
-            return "not_sent", notes
-        self.ib.exerciseOptions(
-            qualified_contract,
-            exercise_action,
-            exercise_quantity,
-            account,
-            override,
-        )
-        util.sleep(min(self.timeout_seconds, 1))
-        return "submitted", notes
 
     @staticmethod
     def scanner_subscription_from_input(data: dict[str, object]) -> ScannerSubscription:

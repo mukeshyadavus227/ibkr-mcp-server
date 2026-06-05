@@ -1,31 +1,32 @@
-# IBKR Client ID Policy
+# IBKR Client ID Policy (read-only server)
 
-IBKR `clientId` values must be assigned deterministically.
-Do not let multiple concurrent IBKR API clients discover or reuse IDs dynamically.
+Every TWS API connection to a gateway must use a **unique `clientId`**. This
+server shares the `ibkr-sierra` gateway with Sierra Chart, so its id must never
+collide with Sierra's.
 
 ## Rules
 
-- Concurrent IBKR API clients must never share the same `clientId`.
-- Live and paper environments must never share the same `clientId` range.
-- Treat each long-lived component as a separate IBKR client with explicit ownership.
-- If you run multiple instances of the same component, each instance needs its own fixed ID.
+- Concurrent IBKR API clients must never share a `clientId`.
+- This server's id (`IBKR_CLIENT_ID`) must differ from Sierra Chart's id.
+- Live and paper deployments use separate ids.
+- Each running instance gets its own fixed id.
 
-## Recommended Allocation
+## Recommended allocation
 
-- Live application clients: `10-49`
-- Live MCP server instances: `100-119`
+- Application clients (Sierra Chart, etc.): `10-49`
+- **Read-only MCP instances (this server): `100-119`**
 - Paper application clients: `210-249`
-- Paper MCP server instances: `300-319`
+- Paper read-only MCP instances: `300-319`
 
-## This Server
+## This server
 
-Recommended defaults for this repository:
+- Default: `IBKR_CLIENT_ID=119`.
+- Find Sierra Chart's id in its IB/Teton data-source settings and pick a
+  different value in `100-119`.
 
-- Live deployment: `IBKR_CLIENT_ID=100`, `IBKR_PORT=7496`
-- Paper deployment: `IBKR_CLIENT_ID=300`, `IBKR_PORT=7497`
+## How to confirm coexistence
 
-## Operational Notes
-
-- The current MCP server serializes IBKR access intentionally. That prevents parallel requests from contending for the same `clientId`.
-- Any other application using the same TWS/IB Gateway should use a non-overlapping `clientId`.
-- If this server is later upgraded to a shared long-lived connection, keep the same dedicated ID policy.
+After starting this server, both clients should be connected with **no**
+"clientId already in use" error, and Sierra Chart keeps running normally. Because
+this is a non-master client, it sees account/positions/market data globally;
+open-order visibility may be limited to its own id — which is fine for read-only.

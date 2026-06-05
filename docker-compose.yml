@@ -1,20 +1,38 @@
+# IBKR_MCP - read-only MCP server.
+# Connects to the EXISTING ibkr-sierra IB Gateway over the TWS socket API.
+# It JOINS that gateway's docker network and reaches it by container name,
+# so it needs NO new host ports and does NOT modify the ibkr-sierra stack.
 services:
-  mcp-ibkr:
+  ibkr-mcp:
     build: .
-    ports:
-      - "${MCP_PORT:-8000}:8000"
+    container_name: ibkr-mcp-readonly
     environment:
-      IBKR_HOST: ${IBKR_HOST:-host.docker.internal}
-      IBKR_PORT: ${IBKR_PORT:-7497}
-      IBKR_CLIENT_ID: ${IBKR_CLIENT_ID:-100}
+      IBKR_HOST: ${IBKR_HOST:-ibgw-sierra}
+      # Empty -> auto-detect live (4003) then paper (4004) on IBKR_HOST.
+      IBKR_PORT: ${IBKR_PORT:-}
+      IBKR_PORT_CANDIDATES: ${IBKR_PORT_CANDIDATES:-4003,4004}
+      # MUST be unique vs Sierra Chart's clientId (read-only MCP range 100-119).
+      IBKR_CLIENT_ID: ${IBKR_CLIENT_ID:-119}
       IBKR_ACCOUNT: ${IBKR_ACCOUNT:-}
-      IBKR_TIMEOUT_SECONDS: ${IBKR_TIMEOUT_SECONDS:-10}
+      IBKR_TIMEOUT_SECONDS: ${IBKR_TIMEOUT_SECONDS:-15}
       IBKR_FLEX_TOKEN: ${IBKR_FLEX_TOKEN:-}
       IBKR_FLEX_QUERY_ID: ${IBKR_FLEX_QUERY_ID:-}
-      IBKR_ENABLE_TRADING: ${IBKR_ENABLE_TRADING:-false}
       TZ: ${TZ:-Europe/Madrid}
       MCP_BIND_HOST: ${MCP_BIND_HOST:-0.0.0.0}
       MCP_PORT: ${MCP_PORT:-8000}
+    ports:
+      # Expose the MCP endpoint to the host loopback only.
+      - "127.0.0.1:${MCP_PORT:-8000}:8000"
     extra_hosts:
+      # Allows IBKR_HOST=host.docker.internal as a fallback deployment.
       - "host.docker.internal:host-gateway"
+    networks:
+      - ibkr-sierra-net
     restart: unless-stopped
+
+networks:
+  # The network the ibkr-sierra compose creates (project name "ibkr-sierra").
+  # Verify the real name with: docker network ls | grep ibkr-sierra
+  ibkr-sierra-net:
+    external: true
+    name: ibkr-sierra_default
